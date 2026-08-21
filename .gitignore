@@ -1,0 +1,10 @@
+# AURIX/TASKING build outputs
+Debug/
+
+# Common compiler outputs
+*.elf
+*.hex
+*.map
+*.o
+*.d
+*.src
