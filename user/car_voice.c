@@ -1,5 +1,8 @@
 #include "zf_common_headfile.h"
 #include "car_voice.h"
+#include "car_nav.h"
+#include "car_vision.h"
+#include "car_follow_config.h"
 
 #define CAR_VOICE_HORN_SEG_MAX         (16)
 #define CAR_VOICE_LED2_MASK            (0x01U)
@@ -11,6 +14,9 @@
 #define CAR_VOICE_LED_MODE_STATIC      (1)
 #define CAR_VOICE_LED_MODE_BLINK       (2)
 #define CAR_VOICE_LED_MODE_HALF        (3)
+#define CAR_VOICE_EDGE_NONE            (0)
+#define CAR_VOICE_EDGE_LEFT            (-1)
+#define CAR_VOICE_EDGE_RIGHT           (1)
 
 typedef struct
 {
@@ -24,6 +30,7 @@ volatile uint32 car_voice_bad_count = 0;
 volatile uint32 car_voice_handshake_count = 0;
 volatile uint32 car_voice_task_count = 0;
 volatile uint8  car_voice_last_command = 0;
+volatile int8   car_voice_vision_edge_alert = CAR_VOICE_EDGE_NONE;
 
 static volatile uint8 pending_command = 0;
 static volatile uint32 pending_sequence = 0;
@@ -33,6 +40,11 @@ static uint8 horn_segment_count = 0;
 static uint8 horn_segment_index = 0;
 static uint32 horn_segment_end_ms = 0;
 static uint8 horn_active = 0;
+static uint32 buzzer_frequency_hz = CAR_VOICE_BUZZER_PWM_FREQ_HZ;
+
+static uint32 vision_edge_last_frame_id = 0U;
+static uint32 vision_edge_last_frame_ms = 0U;
+static uint32 vision_edge_last_alert_ms = 0U;
 
 static uint8 led_action_mode = CAR_VOICE_LED_MODE_NONE;
 static uint8 led_action_mask = 0U;
@@ -52,13 +64,117 @@ static void voice_gpio_write(gpio_pin_enum pin, uint8 on)
     gpio_set_level(pin, on ? CAR_VOICE_LED_ON_LEVEL : CAR_VOICE_LED_OFF_LEVEL);
 }
 
-static void voice_buzzer_write(uint8 on)
+static void voice_buzzer_write_tone(uint8 on, uint32 frequency_hz)
 {
 #if CAR_VOICE_BUZZER_USE_PWM
-    pwm_set_duty(CAR_VOICE_BUZZER_PWM_CH, on ? CAR_VOICE_BUZZER_PWM_DUTY : 0U);
+    if(frequency_hz == 0U) frequency_hz = CAR_VOICE_BUZZER_PWM_FREQ_HZ;
+
+    if(frequency_hz != buzzer_frequency_hz)
+    {
+        pwm_init(CAR_VOICE_BUZZER_PWM_CH, frequency_hz,
+                on ? CAR_VOICE_BUZZER_PWM_DUTY : 0U);
+        buzzer_frequency_hz = frequency_hz;
+    }
+    else
+    {
+        pwm_set_duty(CAR_VOICE_BUZZER_PWM_CH,
+                on ? CAR_VOICE_BUZZER_PWM_DUTY : 0U);
+    }
 #else
+    (void)frequency_hz;
     gpio_set_level(CAR_VOICE_BUZZER_PIN,
             on ? CAR_VOICE_BUZZER_ON_LEVEL : CAR_VOICE_BUZZER_OFF_LEVEL);
+#endif
+}
+
+static void voice_buzzer_write(uint8 on)
+{
+    voice_buzzer_write_tone(on, CAR_VOICE_BUZZER_PWM_FREQ_HZ);
+}
+
+static void voice_update_vision_edge(uint32 now_ms)
+{
+#if CAR_VOICE_VISION_EDGE_ENABLE && CAR_VOICE_BUZZER_USE_PWM
+    uint32 frame_id = car_vision_runtime_frame_id;
+    uint8 frame_fresh;
+    uint8 sample_usable;
+    int16 error_x_px;
+    int8 next_alert = car_voice_vision_edge_alert;
+
+    if(frame_id != vision_edge_last_frame_id)
+    {
+        vision_edge_last_frame_id = frame_id;
+        vision_edge_last_frame_ms = now_ms;
+    }
+
+    frame_fresh = ((frame_id != 0U)
+            && ((now_ms - vision_edge_last_frame_ms)
+                    <= CAR_VOICE_VISION_FRAME_TIMEOUT_MS)) ? 1U : 0U;
+    sample_usable = ((CAR_STATE_FOLLOW_RECORD == car_state)
+            && (car_vision_runtime_ready != 0U)
+            && (car_vision_runtime_valid != 0U)
+            && (car_vision_runtime_confidence >= CAR_VISION_VALID_CONF_MIN)
+            && (frame_fresh != 0U)) ? 1U : 0U;
+
+    if(sample_usable != 0U)
+    {
+        error_x_px = car_vision_runtime_error_x_px;
+
+        if(error_x_px <= -CAR_VOICE_VISION_EDGE_ENTER_PX)
+        {
+            next_alert = CAR_VOICE_EDGE_LEFT;
+        }
+        else if(error_x_px >= CAR_VOICE_VISION_EDGE_ENTER_PX)
+        {
+            next_alert = CAR_VOICE_EDGE_RIGHT;
+        }
+        else if(((CAR_VOICE_EDGE_LEFT == next_alert)
+                    && (error_x_px < -CAR_VOICE_VISION_EDGE_EXIT_PX))
+                || ((CAR_VOICE_EDGE_RIGHT == next_alert)
+                    && (error_x_px > CAR_VOICE_VISION_EDGE_EXIT_PX)))
+        {
+            // Stay in the current alert until the tag returns well inside
+            // the field of view. This prevents chatter around the threshold.
+        }
+        else
+        {
+            next_alert = CAR_VOICE_EDGE_NONE;
+        }
+
+        if(CAR_VOICE_EDGE_NONE != next_alert)
+        {
+            vision_edge_last_alert_ms = now_ms;
+        }
+    }
+    else if((CAR_STATE_FOLLOW_RECORD != car_state)
+            || (CAR_VOICE_EDGE_NONE == next_alert)
+            || ((now_ms - vision_edge_last_alert_ms)
+                    > CAR_VOICE_VISION_EDGE_LOST_HOLD_MS))
+    {
+        next_alert = CAR_VOICE_EDGE_NONE;
+    }
+
+    car_voice_vision_edge_alert = next_alert;
+
+    // A received horn command owns the buzzer until its complete pattern
+    // finishes; the live edge indication resumes on the following task tick.
+    if(horn_active != 0U) return;
+
+    if(CAR_VOICE_EDGE_LEFT == next_alert)
+    {
+        voice_buzzer_write_tone(1U, CAR_VOICE_VISION_EDGE_LEFT_FREQ_HZ);
+    }
+    else if(CAR_VOICE_EDGE_RIGHT == next_alert)
+    {
+        voice_buzzer_write_tone(1U, CAR_VOICE_VISION_EDGE_RIGHT_FREQ_HZ);
+    }
+    else
+    {
+        voice_buzzer_write(0U);
+    }
+#else
+    (void)now_ms;
+    car_voice_vision_edge_alert = CAR_VOICE_EDGE_NONE;
 #endif
 }
 
@@ -352,6 +468,7 @@ void car_voice_init(void)
 #if CAR_VOICE_ENABLE
 #if CAR_VOICE_BUZZER_USE_PWM
     pwm_init(CAR_VOICE_BUZZER_PWM_CH, CAR_VOICE_BUZZER_PWM_FREQ_HZ, 0U);
+    buzzer_frequency_hz = CAR_VOICE_BUZZER_PWM_FREQ_HZ;
 #else
     gpio_init(CAR_VOICE_BUZZER_PIN, GPO, CAR_VOICE_BUZZER_OFF_LEVEL, GPO_PUSH_PULL);
 #endif
@@ -460,6 +577,7 @@ void car_voice_task(uint32 now_ms)
     }
 
     voice_update_horn(now_ms);
+    voice_update_vision_edge(now_ms);
     voice_update_led_action(now_ms);
 #else
     (void)now_ms;

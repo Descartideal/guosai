@@ -31,6 +31,8 @@ extern volatile uint32 car_voice_bad_count;
 extern volatile uint32 car_voice_handshake_count;
 extern volatile uint32 car_voice_task_count;
 extern volatile uint8  car_voice_last_command;
+// -1: tag near image-left edge, 0: safe/no alert, +1: image-right edge.
+extern volatile int8   car_voice_vision_edge_alert;
 
 void car_voice_init(void);
 void car_voice_uart_callback(void);

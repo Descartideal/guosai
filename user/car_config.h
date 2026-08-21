@@ -243,6 +243,16 @@
 #define CAR_VOICE_BUZZER_PWM_FREQ_HZ   (3000)
 #define CAR_VOICE_BUZZER_PWM_DUTY      (5000)
 
+// Audible vision-edge guide used only while following/recording.
+// error_x_px is negative on the image left and positive on the image right.
+#define CAR_VOICE_VISION_EDGE_ENABLE          (1)
+#define CAR_VOICE_VISION_EDGE_ENTER_PX        (35)
+#define CAR_VOICE_VISION_EDGE_EXIT_PX         (25)
+#define CAR_VOICE_VISION_EDGE_LEFT_FREQ_HZ    (500)
+#define CAR_VOICE_VISION_EDGE_RIGHT_FREQ_HZ   (1000)
+#define CAR_VOICE_VISION_FRAME_TIMEOUT_MS     (150U)
+#define CAR_VOICE_VISION_EDGE_LOST_HOLD_MS    (700U)
+
 #define CAR_VOICE_LEFT_LED_PIN         (P11_11)
 #define CAR_VOICE_RIGHT_LED_PIN        (P11_12)
 #define CAR_VOICE_HIGH_LED_PIN         (P11_9)
