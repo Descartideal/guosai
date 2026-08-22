@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#pragma section all "cpu0_dsram"
+#pragma section all "cpu3_dsram"
 
 volatile car_state_enum car_state = CAR_STATE_SELF_TEST;
 volatile uint32 car_elapsed_ms = 0;

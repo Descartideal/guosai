@@ -1,6 +1,6 @@
 #include "car_follow.h"
 
-#pragma section all "cpu0_dsram"
+#pragma section all "cpu3_dsram"
 
 static float follow_speed_target_mps = 0.0f;
 static float follow_steer_target_deg = 0.0f;

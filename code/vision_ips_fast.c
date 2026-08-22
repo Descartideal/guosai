@@ -2,12 +2,15 @@
 #include "vision_ips_fast.h"
 
 #if defined(__TASKING__)
-/* Full-frame gray-to-RGB565 conversion is safe to optimize independently. */
+/* Gray-to-RGB565 preview conversion is safe to optimize independently. */
 #pragma optimize acefgiklmnoprsuvwy
 #pragma tradeoff 0
 #endif
 
-#define VISION_IPS_PIXEL_COUNT  (MT9V03X_W * MT9V03X_H)
+#define VISION_IPS_INPUT_SCALE  ((MT9V03X_W > 320U) ? 2U : 1U)
+#define VISION_IPS_FRAME_W      (MT9V03X_W / VISION_IPS_INPUT_SCALE)
+#define VISION_IPS_FRAME_H      (MT9V03X_H / VISION_IPS_INPUT_SCALE)
+#define VISION_IPS_PIXEL_COUNT  (VISION_IPS_FRAME_W * VISION_IPS_FRAME_H)
 
 #if defined(__TASKING__)
 #pragma section all "cpu1_dsram"
@@ -70,8 +73,8 @@ static void vision_ips_draw_bbox(int16_t x, int16_t y, int16_t width, int16_t he
     }
     if (x0 < 0) { x0 = 0; }
     if (y0 < 0) { y0 = 0; }
-    if (x1 >= (int16_t)MT9V03X_W) { x1 = (int16_t)MT9V03X_W - 1; }
-    if (y1 >= (int16_t)MT9V03X_H) { y1 = (int16_t)MT9V03X_H - 1; }
+    if (x1 >= (int16_t)VISION_IPS_FRAME_W) { x1 = (int16_t)VISION_IPS_FRAME_W - 1; }
+    if (y1 >= (int16_t)VISION_IPS_FRAME_H) { y1 = (int16_t)VISION_IPS_FRAME_H - 1; }
     if ((x0 >= x1) || (y0 >= y1))
     {
         return;
@@ -79,13 +82,13 @@ static void vision_ips_draw_bbox(int16_t x, int16_t y, int16_t width, int16_t he
 
     for (pixel = x0; pixel <= x1; ++pixel)
     {
-        s_rgb565_frame[(uint32)y0 * MT9V03X_W + (uint16)pixel] = color;
-        s_rgb565_frame[(uint32)y1 * MT9V03X_W + (uint16)pixel] = color;
+        s_rgb565_frame[(uint32)y0 * VISION_IPS_FRAME_W + (uint16)pixel] = color;
+        s_rgb565_frame[(uint32)y1 * VISION_IPS_FRAME_W + (uint16)pixel] = color;
     }
     for (pixel = y0; pixel <= y1; ++pixel)
     {
-        s_rgb565_frame[(uint32)pixel * MT9V03X_W + (uint16)x0] = color;
-        s_rgb565_frame[(uint32)pixel * MT9V03X_W + (uint16)x1] = color;
+        s_rgb565_frame[(uint32)pixel * VISION_IPS_FRAME_W + (uint16)x0] = color;
+        s_rgb565_frame[(uint32)pixel * VISION_IPS_FRAME_W + (uint16)x1] = color;
     }
 }
 
@@ -103,10 +106,10 @@ static void vision_ips_draw_line(vision_tag_point_t start,
 
     while (1)
     {
-        if ((x >= 0) && (x < (int16_t)MT9V03X_W)
-            && (y >= 0) && (y < (int16_t)MT9V03X_H))
+        if ((x >= 0) && (x < (int16_t)VISION_IPS_FRAME_W)
+            && (y >= 0) && (y < (int16_t)VISION_IPS_FRAME_H))
         {
-            s_rgb565_frame[(uint32)y * MT9V03X_W + (uint16)x] = color;
+            s_rgb565_frame[(uint32)y * VISION_IPS_FRAME_W + (uint16)x] = color;
         }
         if ((x == end.x) && (y == end.y))
         {
@@ -123,7 +126,7 @@ static void vision_ips_draw_line(vision_tag_point_t start,
 void vision_ips_fast_show_gray(const uint8_t *image,
                                const vision_tag_result_t *result)
 {
-    uint32 pixel;
+    uint16 x;
     uint16 row;
 
     if(NULL == image)
@@ -131,10 +134,16 @@ void vision_ips_fast_show_gray(const uint8_t *image,
         return;
     }
 
-    /* Linear conversion with no scaling divisions. */
-    for(pixel = 0U; pixel < VISION_IPS_PIXEL_COUNT; ++pixel)
+    /* Downsample only for the optional preview; recognition still receives the full frame. */
+    for(row = 0U; row < VISION_IPS_FRAME_H; ++row)
     {
-        s_rgb565_frame[pixel] = s_gray_rgb565_lut[image[pixel]];
+        const uint8 *source = image
+                + (uint32)(row * VISION_IPS_INPUT_SCALE) * MT9V03X_W;
+        for(x = 0U; x < VISION_IPS_FRAME_W; ++x)
+        {
+            s_rgb565_frame[(uint32)row * VISION_IPS_FRAME_W + x]
+                    = s_gray_rgb565_lut[source[x * VISION_IPS_INPUT_SCALE]];
+        }
     }
 
     if ((result != NULL) && (result->valid != 0U))
@@ -145,30 +154,37 @@ void vision_ips_fast_show_gray(const uint8_t *image,
             uint8 corner;
             for (corner = 0U; corner < 4U; ++corner)
             {
-                vision_ips_draw_line(result->corners[corner],
-                                     result->corners[(corner + 1U) & 3U], color);
+                vision_tag_point_t start = result->corners[corner];
+                vision_tag_point_t end = result->corners[(corner + 1U) & 3U];
+                start.x = (int16_t)(start.x / VISION_IPS_INPUT_SCALE);
+                start.y = (int16_t)(start.y / VISION_IPS_INPUT_SCALE);
+                end.x = (int16_t)(end.x / VISION_IPS_INPUT_SCALE);
+                end.y = (int16_t)(end.y / VISION_IPS_INPUT_SCALE);
+                vision_ips_draw_line(start, end, color);
             }
         }
         else
         {
-            vision_ips_draw_bbox(result->bbox.x, result->bbox.y,
-                                 result->bbox.width, result->bbox.height, color);
+            vision_ips_draw_bbox((int16_t)(result->bbox.x / VISION_IPS_INPUT_SCALE),
+                                 (int16_t)(result->bbox.y / VISION_IPS_INPUT_SCALE),
+                                 (int16_t)(result->bbox.width / VISION_IPS_INPUT_SCALE),
+                                 (int16_t)(result->bbox.height / VISION_IPS_INPUT_SCALE), color);
         }
     }
 
     gpio_low(IPS200_CS_PIN_SPI);
-    vision_ips_set_region(0U, 0U, MT9V03X_W - 1U, MT9V03X_H - 1U);
+    vision_ips_set_region(0U, 0U, VISION_IPS_FRAME_W - 1U, VISION_IPS_FRAME_H - 1U);
     /*
      * Keep each QSPI transaction to one scan line.  A single 22560-pixel
      * stream is faster on paper, but the long uninterrupted transfer can
      * produce lower-frame black blocks on the single-row-header IPS200.
      * This mirrors the proven SeekFree driver while keeping LUT conversion.
      */
-    for(row = 0U; row < MT9V03X_H; ++row)
+    for(row = 0U; row < VISION_IPS_FRAME_H; ++row)
     {
         spi_write_16bit_array(IPS200_SPI,
-                              &s_rgb565_frame[(uint32)row * MT9V03X_W],
-                              MT9V03X_W);
+                              &s_rgb565_frame[(uint32)row * VISION_IPS_FRAME_W],
+                              VISION_IPS_FRAME_W);
     }
     gpio_high(IPS200_CS_PIN_SPI);
 }

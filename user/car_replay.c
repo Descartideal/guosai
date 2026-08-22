@@ -2,7 +2,7 @@
 #include <math.h>
 #include <string.h>
 
-#pragma section all "cpu0_dsram"
+#pragma section all "cpu3_dsram"
 
 volatile float car_replay_s_m = 0.0f;
 volatile uint32 car_replay_index = 0;

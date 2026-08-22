@@ -26,12 +26,22 @@
 #pragma tradeoff 0
 #endif
 
-#define VISION_TAG_INTEGRAL_PITCH       (VISION_TAG_MAX_WIDTH + 1U)
-#define VISION_TAG_INTEGRAL_SIZE        ((VISION_TAG_MAX_WIDTH + 1U) * (VISION_TAG_MAX_HEIGHT + 1U))
+#define VISION_TAG_INPUT_SCALE          (2U)
+#define VISION_TAG_WORK_WIDTH           (VISION_TAG_MAX_WIDTH / VISION_TAG_INPUT_SCALE)
+#define VISION_TAG_WORK_HEIGHT          (VISION_TAG_MAX_HEIGHT / VISION_TAG_INPUT_SCALE)
+#define VISION_TAG_INTEGRAL_PITCH       (VISION_TAG_WORK_WIDTH + 1U)
+#define VISION_TAG_INTEGRAL_SIZE        ((VISION_TAG_WORK_WIDTH + 1U) * (VISION_TAG_WORK_HEIGHT + 1U))
 #define VISION_TAG_HISTOGRAM_BINS       (64U)
-#define VISION_TAG_MAX_PIXELS           (VISION_TAG_MAX_WIDTH * VISION_TAG_MAX_HEIGHT)
+#define VISION_TAG_MAX_PIXELS           (VISION_TAG_WORK_WIDTH * VISION_TAG_WORK_HEIGHT)
 #define VISION_TAG_VISITED_BYTES        ((VISION_TAG_MAX_PIXELS + 7U) / 8U)
 #define VISION_TAG_QUAD_EXTREMES        (8U)
+
+typedef char vision_tag_width_scale_must_divide_evenly[
+    ((VISION_TAG_MAX_WIDTH % VISION_TAG_INPUT_SCALE) == 0U) ? 1 : -1];
+typedef char vision_tag_height_scale_must_divide_evenly[
+    ((VISION_TAG_MAX_HEIGHT % VISION_TAG_INPUT_SCALE) == 0U) ? 1 : -1];
+typedef char vision_tag_work_index_must_fit_uint16[
+    (VISION_TAG_MAX_PIXELS <= 65535U) ? 1 : -1];
 
 #define VISION_TAG_MIN_RING_BLACK       (520U)
 #define VISION_TAG_MIN_QUIET_WHITE      (580U)
@@ -91,10 +101,11 @@ static const uint8_t s_tag36h11_id0_rows[6] =
     0x3BU  /* 111011 */
 };
 
-/* 188 x 120 时约占 45.7 KiB，放在静态区，绝不能放到函数栈。 */
+/* 工作图保持 188 x 120，避免全尺寸积分计数和 16 bit 连通域索引溢出。 */
 #if defined(__TASKING__)
 #pragma section all "cpu1_dsram"
 #endif
+static uint8_t s_work_image[VISION_TAG_MAX_PIXELS];
 static uint16_t s_integral[VISION_TAG_INTEGRAL_SIZE];
 static uint8_t s_cc_visited[VISION_TAG_VISITED_BYTES];
 static uint16_t s_cc_stack[VISION_TAG_MAX_PIXELS];
@@ -109,6 +120,7 @@ static int32_t s_size_q8;
 static uint8_t s_hit_streak;
 static uint8_t s_locked;
 static uint8_t s_full_search_countdown;
+static uint8_t s_geometry_scale = VISION_TAG_INPUT_SCALE;
 
 #if defined(__TASKING__)
 #pragma section all restore
@@ -1390,12 +1402,23 @@ static vision_tag_candidate_t vision_tag_find_best(const uint8_t *image,
                                                    uint8_t allow_full_search)
 {
     vision_tag_candidate_t best;
-    uint16_t max_size = s_config.max_size_px;
+    uint16_t min_size = (uint16_t)((s_config.min_size_px + s_geometry_scale - 1U)
+                                  / s_geometry_scale);
+    uint16_t max_size = (s_config.max_size_px == 0U)
+                      ? 0U : (uint16_t)(s_config.max_size_px / s_geometry_scale);
 
     memset(&best, 0, sizeof(best));
+    if (min_size < 12U)
+    {
+        min_size = 12U;
+    }
     if ((max_size == 0U) || (max_size > vision_tag_min_u16(width, height)))
     {
         max_size = vision_tag_min_u16(width, height);
+    }
+    if (max_size < min_size)
+    {
+        max_size = min_size;
     }
 
     /* 锁定或刚命中时先搜预测点附近，可显著降低平均计算量。 */
@@ -1404,9 +1427,9 @@ static vision_tag_candidate_t vision_tag_find_best(const uint8_t *image,
         int16_t center_x = (int16_t)(s_center_x_q8 / VISION_TAG_Q8_ONE);
         int16_t center_y = (int16_t)(s_center_y_q8 / VISION_TAG_Q8_ONE);
         uint16_t old_size = (uint16_t)vision_tag_clamp_i32(s_size_q8 / VISION_TAG_Q8_ONE,
-                                                           s_config.min_size_px, max_size);
+                                                           min_size, max_size);
         uint16_t roi_half = vision_tag_max_u16(24U, (uint16_t)(old_size * 2U));
-        uint16_t roi_min_size = vision_tag_max_u16(s_config.min_size_px,
+        uint16_t roi_min_size = vision_tag_max_u16(min_size,
                                                    (uint16_t)((old_size * 5U) / 8U));
         uint16_t roi_max_size = vision_tag_min_u16(max_size,
                                                    (uint16_t)((old_size * 13U) / 8U));
@@ -1438,7 +1461,7 @@ static vision_tag_candidate_t vision_tag_find_best(const uint8_t *image,
          * performed after projective normalization. */
         vision_tag_search_quadrilaterals(&best, image, width, height, stride, threshold,
                                          0, 0, (int16_t)width, (int16_t)height,
-                                         s_config.min_size_px, max_size);
+                                         min_size, max_size);
 
         /* The printed marker is square when first acquired.  Scanning only
          * square candidates cuts the expensive full-frame search to roughly
@@ -1448,7 +1471,7 @@ static vision_tag_candidate_t vision_tag_find_best(const uint8_t *image,
         {
             vision_tag_search_region(&best, width, height, 0, 0,
                                      (int16_t)width, (int16_t)height,
-                                     s_config.min_size_px, max_size, 0U);
+                                     min_size, max_size, 0U);
         }
     }
 
@@ -1457,6 +1480,8 @@ static vision_tag_candidate_t vision_tag_find_best(const uint8_t *image,
 
 static uint16_t vision_tag_measure_contrast(const uint8_t *image,
                                             uint16_t stride,
+                                            uint16_t image_width,
+                                            uint16_t image_height,
                                             const vision_tag_candidate_t *candidate)
 {
     int16_t border_x = (int16_t)(candidate->width / 8);
@@ -1481,10 +1506,15 @@ static uint16_t vision_tag_measure_contrast(const uint8_t *image,
         border_y = 2;
     }
 
-    for (y = (int16_t)(y0 - border_y); y < (int16_t)(y1 + border_y); ++y)
+    int16_t sample_x0 = (int16_t)vision_tag_clamp_i32(x0 - border_x, 0, image_width);
+    int16_t sample_y0 = (int16_t)vision_tag_clamp_i32(y0 - border_y, 0, image_height);
+    int16_t sample_x1 = (int16_t)vision_tag_clamp_i32(x1 + border_x, 0, image_width);
+    int16_t sample_y1 = (int16_t)vision_tag_clamp_i32(y1 + border_y, 0, image_height);
+
+    for (y = sample_y0; y < sample_y1; ++y)
     {
         const uint8_t *row = image + (uint32_t)y * stride;
-        for (x = (int16_t)(x0 - border_x); x < (int16_t)(x1 + border_x); ++x)
+        for (x = sample_x0; x < sample_x1; ++x)
         {
             if ((x < x0) || (x >= x1) || (y < y0) || (y >= y1))
             {
@@ -1597,8 +1627,8 @@ void vision_tag_tracker_default_config(vision_tag_config_t *config)
         return;
     }
 
-    config->min_size_px = 14U;
-    config->max_size_px = 96U;
+    config->min_size_px = 28U;
+    config->max_size_px = 192U;
     /* 粗步进会产生少量边缘误差；600 兼顾室外方向光与误识别抑制。 */
     config->min_confidence = 600U;
     config->acquire_frames = 2U;
@@ -1626,9 +1656,9 @@ void vision_tag_tracker_init(const vision_tag_config_t *config)
     vision_tag_tracker_default_config(&defaults);
     s_config = (config != NULL) ? *config : defaults;
 
-    if (s_config.min_size_px < 12U)
+    if (s_config.min_size_px < (12U * VISION_TAG_INPUT_SCALE))
     {
-        s_config.min_size_px = 12U;
+        s_config.min_size_px = 12U * VISION_TAG_INPUT_SCALE;
     }
     if ((s_config.min_confidence == 0U) || (s_config.min_confidence > VISION_TAG_SCORE_MAX))
     {
@@ -1660,6 +1690,7 @@ void vision_tag_tracker_init(const vision_tag_config_t *config)
     s_hit_streak = 0U;
     s_locked = 0U;
     s_full_search_countdown = 0U;
+    s_geometry_scale = VISION_TAG_INPUT_SCALE;
 }
 
 const vision_tag_result_t *vision_tag_tracker_process(const uint8_t *image,
@@ -1673,10 +1704,17 @@ const vision_tag_result_t *vision_tag_tracker_process(const uint8_t *image,
     uint8_t global_threshold;
     uint8_t allow_full_search;
     uint8_t skip_search;
+    uint16_t input_width = width;
+    uint16_t input_height = height;
+    uint16_t input_stride = stride;
     uint32_t next_frame_id = s_result.frame_id + 1U;
 
     if ((image == NULL) || (width == 0U) || (height == 0U) || (stride < width)
-        || (width > VISION_TAG_MAX_WIDTH) || (height > VISION_TAG_MAX_HEIGHT))
+        || (width > VISION_TAG_MAX_WIDTH) || (height > VISION_TAG_MAX_HEIGHT)
+        || (((width > VISION_TAG_WORK_WIDTH) || (height > VISION_TAG_WORK_HEIGHT))
+            && (((width & 1U) != 0U) || ((height & 1U) != 0U)
+                || ((width / 2U) > VISION_TAG_WORK_WIDTH)
+                || ((height / 2U) > VISION_TAG_WORK_HEIGHT))))
     {
         memset(&s_result, 0, sizeof(s_result));
         s_result.frame_id = next_frame_id;
@@ -1689,6 +1727,40 @@ const vision_tag_result_t *vision_tag_tracker_process(const uint8_t *image,
         s_hit_streak = 0U;
         s_full_search_countdown = 0U;
         return &s_result;
+    }
+
+    if ((width > VISION_TAG_WORK_WIDTH) || (height > VISION_TAG_WORK_HEIGHT))
+    {
+        uint16_t work_width = (uint16_t)(width / VISION_TAG_INPUT_SCALE);
+        uint16_t work_height = (uint16_t)(height / VISION_TAG_INPUT_SCALE);
+        uint16_t work_y;
+
+        for (work_y = 0U; work_y < work_height; ++work_y)
+        {
+            uint16_t work_x;
+            const uint8_t *row0 = image
+                    + (uint32_t)(work_y * VISION_TAG_INPUT_SCALE) * input_stride;
+            const uint8_t *row1 = row0 + input_stride;
+            uint8_t *destination = s_work_image + (uint32_t)work_y * work_width;
+            for (work_x = 0U; work_x < work_width; ++work_x)
+            {
+                uint16_t source_x = (uint16_t)(work_x * VISION_TAG_INPUT_SCALE);
+                uint16_t sum = (uint16_t)row0[source_x]
+                             + (uint16_t)row0[source_x + 1U]
+                             + (uint16_t)row1[source_x]
+                             + (uint16_t)row1[source_x + 1U];
+                destination[work_x] = (uint8_t)((sum + 2U) / 4U);
+            }
+        }
+        image = s_work_image;
+        width = work_width;
+        height = work_height;
+        stride = work_width;
+        s_geometry_scale = VISION_TAG_INPUT_SCALE;
+    }
+    else
+    {
+        s_geometry_scale = 1U;
     }
 
     s_result.frame_id = next_frame_id;
@@ -1741,7 +1813,8 @@ const vision_tag_result_t *vision_tag_tracker_process(const uint8_t *image,
         {
             s_result.tag_contrast = (candidate.perspective_corrected != 0U)
                                   ? candidate.contrast
-                                  : vision_tag_measure_contrast(image, stride, &candidate);
+                                  : vision_tag_measure_contrast(image, stride, width, height,
+                                                                &candidate);
             if (s_result.tag_contrast < s_config.min_tag_contrast)
             {
                 memset(&candidate, 0, sizeof(candidate));
@@ -1768,7 +1841,8 @@ const vision_tag_result_t *vision_tag_tracker_process(const uint8_t *image,
                 {
                     s_result.tag_contrast = (candidate.perspective_corrected != 0U)
                                           ? candidate.contrast
-                                          : vision_tag_measure_contrast(image, stride, &candidate);
+                                          : vision_tag_measure_contrast(image, stride, width, height,
+                                                                        &candidate);
                     if (s_result.tag_contrast < s_config.min_tag_contrast)
                     {
                         memset(&candidate, 0, sizeof(candidate));
@@ -1877,7 +1951,26 @@ const vision_tag_result_t *vision_tag_tracker_process(const uint8_t *image,
     }
 
     vision_tag_update_bbox_from_filter(width, height);
-    vision_tag_update_errors(width, height);
+    if (s_geometry_scale > 1U)
+    {
+        uint8_t corner_index;
+        s_result.center_x = (int16_t)(s_result.center_x * s_geometry_scale);
+        s_result.center_y = (int16_t)(s_result.center_y * s_geometry_scale);
+        s_result.size_px = (uint16_t)(s_result.size_px * s_geometry_scale);
+        s_result.bbox.x = (int16_t)(s_result.bbox.x * s_geometry_scale);
+        s_result.bbox.y = (int16_t)(s_result.bbox.y * s_geometry_scale);
+        s_result.bbox.width = (int16_t)(s_result.bbox.width * s_geometry_scale);
+        s_result.bbox.height = (int16_t)(s_result.bbox.height * s_geometry_scale);
+        for (corner_index = 0U; (corner_index < 4U) && (s_result.has_corners != 0U);
+             ++corner_index)
+        {
+            s_result.corners[corner_index].x = (int16_t)(s_result.corners[corner_index].x
+                                                        * s_geometry_scale);
+            s_result.corners[corner_index].y = (int16_t)(s_result.corners[corner_index].y
+                                                        * s_geometry_scale);
+        }
+    }
+    vision_tag_update_errors(input_width, input_height);
     vision_tag_update_distance();
     return &s_result;
 }

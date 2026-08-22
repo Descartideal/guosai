@@ -15,9 +15,9 @@
 extern "C" {
 #endif
 
-/* 当前工程默认使用 188 x 120 总钻风。若修改摄像头分辨率，需要同步增大这里的上限。 */
-#define VISION_TAG_MAX_WIDTH       (188U)
-#define VISION_TAG_MAX_HEIGHT      (120U)
+/* 376 x 240 输入先做 2 x 2 灰度合并，再在 188 x 120 工作图上识别。 */
+#define VISION_TAG_MAX_WIDTH       (376U)
+#define VISION_TAG_MAX_HEIGHT      (240U)
 #define VISION_TAG_SCORE_MAX       (1000U)
 
 typedef struct
@@ -84,8 +84,8 @@ typedef char vision_tag_result_size_must_be_68[
 
 typedef struct
 {
-    uint16_t min_size_px;        /* 允许的最小黑框边长 */
-    uint16_t max_size_px;        /* 允许的最大黑框边长，0 表示自动 */
+    uint16_t min_size_px;        /* 输入图坐标中的最小黑框边长 */
+    uint16_t max_size_px;        /* 输入图坐标中的最大黑框边长，0 表示自动 */
     uint16_t min_confidence;     /* 判为目标的最低分，0..1000 */
     uint8_t  acquire_frames;     /* 连续命中多少帧后 valid=1 */
     uint8_t  coast_frames;       /* 丢失后最多预测多少帧 */

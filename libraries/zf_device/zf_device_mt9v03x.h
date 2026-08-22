@@ -83,12 +83,12 @@
 #define MT9V03X_EXP_TIME_DEF    ( 48  )                                         // CPU1目标优先自动曝光的启动值
 #define MT9V03X_AUTO_EXP_DEF    ( 0   )                                         // 关闭硬件AEC，曝光由CPU1按Tag ROI控制
 
-#define MT9V03X_W               (188)                                           // 图像宽度     范围 [1-752]
-#define MT9V03X_H               (120)                                           // 图像高度     范围 [1-480]
+#define MT9V03X_W               (376)                                           // 图像宽度     范围 [1-752]
+#define MT9V03X_H               (240)                                           // 图像高度     范围 [1-480]
 
-#define MT9V03X_IMAGE_SIZE      (MT9V03X_W * MT9V03X_H)                         // 整体图像大小不能超过 65535
+#define MT9V03X_IMAGE_SIZE      (MT9V03X_W * MT9V03X_H)                         // 90240 bytes，DMA 驱动自动拆成链表段
 
-#define MT9V03X_FPS_DEF         ( 50  )                                         // 188x120 稳定高帧率，避免高帧率配置应答超时
+#define MT9V03X_FPS_DEF         ( 50  )                                         // 376x240；摄像头会按带宽限制实际最大帧率
 #define MT9V03X_LR_OFFSET_DEF   ( 0   )                                         // 图像左右偏移量   正值 右偏移   负值 左偏移  列为188 376 752时无法设置偏移
                                                                                 //                  摄像头收偏移数据后会自动计算最大偏移，如果超出则设置计算出来的最大偏移
 #define MT9V03X_UD_OFFSET_DEF   ( 0   )                                         // 图像上下偏移量   正值 上偏移   负值 下偏移  行为120 240 480时无法设置偏移

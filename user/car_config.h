@@ -135,7 +135,8 @@
 #define CAR_STEER_RAW_ERROR_NEAR       (110.0f)
 #define CAR_STEER_RAW_ERROR_FAR        (340.0f)
 #define CAR_STEER_INTEGRAL_LIMIT       (800.0f)
-#define CAR_STEER_DEBUG_COUNT_PER_PIXEL (6.0f)
+/* 376 px 图像的横向像素误差是原 188 px 图像的 2 倍，保持原转角灵敏度。 */
+#define CAR_STEER_DEBUG_COUNT_PER_PIXEL (3.0f)
 #define CAR_STEER_PWM_START_DUTY       (2100)
 #define CAR_STEER_PWM_NEAR_DUTY        (2900)
 #define CAR_STEER_PWM_MID_DUTY         (4200)
@@ -257,8 +258,8 @@
 // Audible vision-edge guide used only while following/recording.
 // error_x_px is negative on the image left and positive on the image right.
 #define CAR_VOICE_VISION_EDGE_ENABLE          (1)
-#define CAR_VOICE_VISION_EDGE_ENTER_PX        (35)
-#define CAR_VOICE_VISION_EDGE_EXIT_PX         (25)
+#define CAR_VOICE_VISION_EDGE_ENTER_PX        (70)
+#define CAR_VOICE_VISION_EDGE_EXIT_PX         (50)
 #define CAR_VOICE_VISION_EDGE_LEFT_FREQ_HZ    (500)
 #define CAR_VOICE_VISION_EDGE_RIGHT_FREQ_HZ   (1000)
 #define CAR_VOICE_VISION_FRAME_TIMEOUT_MS     (150U)

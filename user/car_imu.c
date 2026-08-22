@@ -1,6 +1,6 @@
 #include "car_imu.h"
 
-#pragma section all "cpu0_dsram"
+#pragma section all "cpu3_dsram"
 
 #define CAR_ICM45686_REG_ACCEL_DATA      (0x00)
 #define CAR_ICM45686_REG_PWR_MGMT0       (0x10)

@@ -1,7 +1,7 @@
 #include "car_path.h"
 #include <math.h>
 
-#pragma section all "cpu0_dsram"
+#pragma section all "cpu3_dsram"
 
 #define CAR_PATH_FLASH_MAGIC          (0x4B503133UL) /* "KP13" */
 #define CAR_PATH_FLASH_SCHEMA         (3UL)
