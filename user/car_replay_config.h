@@ -8,7 +8,10 @@
 #define CAR_REPLAY_TARGET_SPEED_MPS        (CAR_VISION_TARGET_SPEED_MPS)
 #define CAR_REPLAY_MIN_SPEED_MPS           (CAR_FOLLOW_PWM_MIN_MOVE_SPEED_MPS)
 #define CAR_REPLAY_SLOWDOWN_DISTANCE_M     (0.65f)
-#define CAR_REPLAY_STOP_MARGIN_M           (0.06f)
+// Start the single finish maneuver before the speed profile reaches its
+// 0.05 m/s floor (0.65 * 0.05 / 0.23 ~= 0.141 m).  This removes the
+// minimum-PWM stick-slip zone at the tail of route replay.
+#define CAR_REPLAY_STOP_MARGIN_M           (0.141f)
 #define CAR_REPLAY_FINISH_FORWARD_M        (0.70f)
 #define CAR_REPLAY_FINISH_REVERSE_M        (0.70f)
 #define CAR_REPLAY_FINISH_SPEED_MPS        (CAR_REPLAY_TARGET_SPEED_MPS)
