@@ -1,11 +1,12 @@
 #include "car_path.h"
+#include <math.h>
 
 #pragma section all "cpu0_dsram"
 
 #define CAR_PATH_FLASH_MAGIC          (0x4B503133UL) /* "KP13" */
-#define CAR_PATH_FLASH_SCHEMA         (2UL)
+#define CAR_PATH_FLASH_SCHEMA         (3UL)
 #define CAR_PATH_FLASH_HEADER_WORDS   (8U)
-#define CAR_PATH_FLASH_POINT_WORDS    (4U)
+#define CAR_PATH_FLASH_POINT_WORDS    (6U)
 #define CAR_PATH_FLASH_TOTAL_WORDS    (CAR_PATH_FLASH_PAGE_COUNT * EEPROM_PAGE_LENGTH)
 
 volatile uint32 car_path_count = 0;
@@ -13,6 +14,7 @@ volatile float car_record_s_m = 0.0f;
 volatile uint32 car_path_duration_ms = 0;
 volatile uint8 car_path_full = 0;
 volatile uint8 car_path_saved_valid = 0;
+volatile float car_path_neutral_steer_deg = 0.0f;
 
 static car_path_point_struct path_points[CAR_PATH_MAX_POINTS];
 static uint32 path_flash_page_words[EEPROM_PAGE_LENGTH];
@@ -21,6 +23,11 @@ static uint32 record_start_ms = 0;
 static float distance_since_point_m = 0.0f;
 static float record_yaw_filtered_deg = 0.0f;
 static float record_steer_filtered_deg = 0.0f;
+static float record_x_m = 0.0f;
+static float record_y_m = 0.0f;
+static float record_pose_yaw_deg = 0.0f;
+static float neutral_steer_weight_m = 0.0f;
+static float neutral_steer_sum_deg_m = 0.0f;
 
 static float path_absf(float value)
 {
@@ -157,6 +164,8 @@ static void path_store(float yaw_deg, float steer_deg, uint32 now_ms)
     elapsed_ms = now_ms - record_start_ms;
     point = &path_points[car_path_count];
     point->s_m = car_record_s_m;
+    point->x_m = record_x_m;
+    point->y_m = record_y_m;
     point->yaw_deg = yaw_deg;
     point->steer_deg = steer_deg;
     point->time_10ms = (elapsed_ms >= 655350U) ? 65535U : (uint16)(elapsed_ms / 10U);
@@ -176,6 +185,12 @@ void car_path_clear(void)
     distance_since_point_m = 0.0f;
     record_yaw_filtered_deg = 0.0f;
     record_steer_filtered_deg = 0.0f;
+    record_x_m = 0.0f;
+    record_y_m = 0.0f;
+    record_pose_yaw_deg = 0.0f;
+    neutral_steer_weight_m = 0.0f;
+    neutral_steer_sum_deg_m = 0.0f;
+    car_path_neutral_steer_deg = 0.0f;
 }
 
 void car_path_record_begin(float yaw_deg, float steer_deg, uint32 now_ms)
@@ -184,6 +199,7 @@ void car_path_record_begin(float yaw_deg, float steer_deg, uint32 now_ms)
     record_start_ms = now_ms;
     record_yaw_filtered_deg = yaw_deg;
     record_steer_filtered_deg = steer_deg;
+    record_pose_yaw_deg = yaw_deg;
     path_store(record_yaw_filtered_deg, record_steer_filtered_deg, now_ms);
 }
 
@@ -193,6 +209,9 @@ void car_path_record_update(float delta_s_m, float yaw_deg, float steer_deg, uin
     float yaw_change_deg;
     float filtered_yaw_deg;
     float filtered_steer_deg;
+    float yaw_step_deg;
+    float curvature_abs;
+    float midpoint_yaw_rad;
 
     if(car_path_full || (0U == car_path_count)) return;
 
@@ -208,6 +227,22 @@ void car_path_record_update(float delta_s_m, float yaw_deg, float steer_deg, uin
     distance_since_point_m += move_m;
     filtered_yaw_deg = path_filter_record_yaw(yaw_deg);
     filtered_steer_deg = path_filter_record_steer(steer_deg);
+    yaw_step_deg = filtered_yaw_deg - record_pose_yaw_deg;
+    midpoint_yaw_rad = (record_pose_yaw_deg + 0.5f * yaw_step_deg) * CAR_DEG_TO_RAD;
+    record_x_m += move_m * (float)cos((double)midpoint_yaw_rad);
+    record_y_m += move_m * (float)sin((double)midpoint_yaw_rad);
+    record_pose_yaw_deg = filtered_yaw_deg;
+
+    curvature_abs = path_absf(yaw_step_deg * CAR_DEG_TO_RAD / move_m);
+    if(curvature_abs <= CAR_PATH_NEUTRAL_MAX_CURVATURE)
+    {
+        neutral_steer_sum_deg_m += filtered_steer_deg * move_m;
+        neutral_steer_weight_m += move_m;
+        if(neutral_steer_weight_m >= CAR_PATH_NEUTRAL_MIN_DISTANCE_M)
+        {
+            car_path_neutral_steer_deg = neutral_steer_sum_deg_m / neutral_steer_weight_m;
+        }
+    }
     yaw_change_deg = path_absf(filtered_yaw_deg - path_points[car_path_count - 1U].yaw_deg);
 
     if((distance_since_point_m >= CAR_PATH_STRAIGHT_SPACING_M)
@@ -243,6 +278,8 @@ void car_path_record_finish(float yaw_deg, float steer_deg, uint32 now_ms)
         car_path_point_struct *last = &path_points[car_path_count - 1U];
         uint32 elapsed_ms = now_ms - record_start_ms;
         last->s_m = car_record_s_m;
+        last->x_m = record_x_m;
+        last->y_m = record_y_m;
         last->yaw_deg = filtered_yaw_deg;
         last->steer_deg = filtered_steer_deg;
         last->time_10ms = (elapsed_ms >= 655350U) ? 65535U : (uint16)(elapsed_ms / 10U);
@@ -288,6 +325,8 @@ uint8 car_path_flash_save(void)
     for(point_index = 0U; point_index < car_path_count; point_index++)
     {
         crc = path_crc32_update_word(crc, path_float_to_word(path_points[point_index].s_m));
+        crc = path_crc32_update_word(crc, path_float_to_word(path_points[point_index].x_m));
+        crc = path_crc32_update_word(crc, path_float_to_word(path_points[point_index].y_m));
         crc = path_crc32_update_word(crc, path_float_to_word(path_points[point_index].yaw_deg));
         crc = path_crc32_update_word(crc, path_float_to_word(path_points[point_index].steer_deg));
         crc = path_crc32_update_word(crc, (uint32)path_points[point_index].time_10ms);
@@ -307,6 +346,8 @@ uint8 car_path_flash_save(void)
     for(point_index = 0U; point_index < car_path_count; point_index++)
     {
         if(path_flash_write_word(&word_index, path_float_to_word(path_points[point_index].s_m)) == 0U) return 0U;
+        if(path_flash_write_word(&word_index, path_float_to_word(path_points[point_index].x_m)) == 0U) return 0U;
+        if(path_flash_write_word(&word_index, path_float_to_word(path_points[point_index].y_m)) == 0U) return 0U;
         if(path_flash_write_word(&word_index, path_float_to_word(path_points[point_index].yaw_deg)) == 0U) return 0U;
         if(path_flash_write_word(&word_index, path_float_to_word(path_points[point_index].steer_deg)) == 0U) return 0U;
         if(path_flash_write_word(&word_index, (uint32)path_points[point_index].time_10ms) == 0U) return 0U;
@@ -327,6 +368,8 @@ uint8 car_path_flash_load(void)
     uint32 point_index;
     uint32 word_index;
     float total_m;
+    float loaded_neutral_sum_deg_m = 0.0f;
+    float loaded_neutral_weight_m = 0.0f;
 
     path_flash_cached_page_offset = 0xFFFFFFFFUL;
     for(word_index = 0U; word_index < CAR_PATH_FLASH_HEADER_WORDS; word_index++)
@@ -354,19 +397,47 @@ uint8 car_path_flash_load(void)
     for(point_index = 0U; point_index < point_count; point_index++)
     {
         uint32 s_word = path_flash_read_word(word_index++);
+        uint32 x_word = path_flash_read_word(word_index++);
+        uint32 y_word = path_flash_read_word(word_index++);
         uint32 yaw_word = path_flash_read_word(word_index++);
         uint32 steer_word = path_flash_read_word(word_index++);
         uint32 time_word = path_flash_read_word(word_index++);
 
         crc = path_crc32_update_word(crc, s_word);
+        crc = path_crc32_update_word(crc, x_word);
+        crc = path_crc32_update_word(crc, y_word);
         crc = path_crc32_update_word(crc, yaw_word);
         crc = path_crc32_update_word(crc, steer_word);
         crc = path_crc32_update_word(crc, time_word);
 
         path_points[point_index].s_m = path_word_to_float(s_word);
+        path_points[point_index].x_m = path_word_to_float(x_word);
+        path_points[point_index].y_m = path_word_to_float(y_word);
         path_points[point_index].yaw_deg = path_word_to_float(yaw_word);
         path_points[point_index].steer_deg = path_word_to_float(steer_word);
         path_points[point_index].time_10ms = (uint16)time_word;
+
+        if(point_index > 0U)
+        {
+            float segment_m = path_points[point_index].s_m
+                    - path_points[point_index - 1U].s_m;
+            float yaw_delta_deg = path_points[point_index].yaw_deg
+                    - path_points[point_index - 1U].yaw_deg;
+            float curvature;
+
+            while(yaw_delta_deg > 180.0f) yaw_delta_deg -= 360.0f;
+            while(yaw_delta_deg < -180.0f) yaw_delta_deg += 360.0f;
+            curvature = (segment_m > 0.0001f)
+                    ? path_absf(yaw_delta_deg * 0.01745329252f / segment_m)
+                    : 1000.0f;
+            if((segment_m > 0.0f)
+                    && (curvature <= CAR_PATH_NEUTRAL_MAX_CURVATURE))
+            {
+                loaded_neutral_sum_deg_m += path_points[point_index].steer_deg
+                        * segment_m;
+                loaded_neutral_weight_m += segment_m;
+            }
+        }
     }
 
     stored_crc = header[7];
@@ -384,6 +455,18 @@ uint8 car_path_flash_load(void)
     car_path_saved_valid = car_path_is_ready();
     record_start_ms = 0U;
     distance_since_point_m = 0.0f;
+    neutral_steer_sum_deg_m = loaded_neutral_sum_deg_m;
+    neutral_steer_weight_m = loaded_neutral_weight_m;
+    car_path_neutral_steer_deg = (loaded_neutral_weight_m
+            >= CAR_PATH_NEUTRAL_MIN_DISTANCE_M)
+            ? (loaded_neutral_sum_deg_m / loaded_neutral_weight_m)
+            : 0.0f;
+    if(point_count > 0U)
+    {
+        record_x_m = path_points[point_count - 1U].x_m;
+        record_y_m = path_points[point_count - 1U].y_m;
+        record_pose_yaw_deg = path_points[point_count - 1U].yaw_deg;
+    }
 
     if(car_path_saved_valid == 0U)
     {
@@ -544,10 +627,14 @@ uint8 car_path_sample(float s_m, car_path_sample_struct *sample)
         if(ratio > 1.0f) ratio = 1.0f;
         sample->steer_deg = p0->steer_deg
                 + (p1->steer_deg - p0->steer_deg) * ratio;
+        sample->x_m = p0->x_m + (p1->x_m - p0->x_m) * ratio;
+        sample->y_m = p0->y_m + (p1->y_m - p0->y_m) * ratio;
     }
     else
     {
         sample->steer_deg = p0->steer_deg;
+        sample->x_m = p0->x_m;
+        sample->y_m = p0->y_m;
     }
 
     sample->curvature_short = 0.0f;

@@ -8,6 +8,7 @@
 #include "../code/vision_tag_tracker.h"
 #include "car_follow_config.h"
 #include "car_nav.h"
+#include "car_replay.h"
 #include "IfxStm.h"
 
 #define VISION_EXPOSURE_MIN             (16U)
@@ -24,7 +25,7 @@
 /* Keep IPS traffic tiny: only the tuning parameters are shown. */
 #define VISION_DISPLAY_INTERVAL_MS   (200U)
 #define VISION_UI_Y0                 (0U)
-#define VISION_UI_ROW                (22U)
+#define VISION_UI_ROW                (18U)
 #define VISION_UI_VALUE_X            (64U)
 
 static void vision_ips_status_labels_show(void);
@@ -82,7 +83,7 @@ static void vision_ips_clear_values(void)
 {
     uint8 row;
 
-    for(row = 0U; row < 11U; row++)
+    for(row = 0U; row < 13U; row++)
     {
         vision_ips_clear_value_row(row);
     }
@@ -108,7 +109,9 @@ static void vision_ips_status_labels_show(void)
     ips200_show_string(0U, VISION_UI_Y0 + 7U * VISION_UI_ROW, "SA:");
     ips200_show_string(0U, VISION_UI_Y0 + 8U * VISION_UI_ROW, "YAW:");
     ips200_show_string(0U, VISION_UI_Y0 + 9U * VISION_UI_ROW, "SPWM:");
-    ips200_show_string(0U, VISION_UI_Y0 + 10U * VISION_UI_ROW, "EXP:");
+    ips200_show_string(0U, VISION_UI_Y0 + 10U * VISION_UI_ROW, "CT:");
+    ips200_show_string(0U, VISION_UI_Y0 + 11U * VISION_UI_ROW, "TY:");
+    ips200_show_string(0U, VISION_UI_Y0 + 12U * VISION_UI_ROW, "EXP:");
 }
 
 static void vision_ips_status_update(const vision_tag_result_t *result, uint16 exposure)
@@ -151,7 +154,11 @@ static void vision_ips_status_update(const vision_tag_result_t *result, uint16 e
                     vision_round_float_to_i32(car_yaw_unwrapped_deg), 5U);
     ips200_show_int(VISION_UI_VALUE_X, VISION_UI_Y0 + 9U * VISION_UI_ROW,
                     car_steer_pwm_output, 6U);
-    ips200_show_uint(VISION_UI_VALUE_X, VISION_UI_Y0 + 10U * VISION_UI_ROW,
+    ips200_show_int(VISION_UI_VALUE_X, VISION_UI_Y0 + 10U * VISION_UI_ROW,
+                     vision_round_float_to_i32(car_replay_cross_track_error_m * 1000.0f), 6U);
+    ips200_show_int(VISION_UI_VALUE_X, VISION_UI_Y0 + 11U * VISION_UI_ROW,
+                     vision_round_float_to_i32(car_replay_target_yaw_deg), 6U);
+    ips200_show_uint(VISION_UI_VALUE_X, VISION_UI_Y0 + 12U * VISION_UI_ROW,
                      exposure, 4U);
 }
 

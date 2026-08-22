@@ -60,6 +60,8 @@ extern volatile float car_speed_mps;
 extern volatile float car_delta_s_m;
 extern volatile float car_gyro_z_dps;
 extern volatile float car_gyro_z_bias;
+extern volatile float car_wheel_yaw_rate_dps;
+extern volatile float car_control_dt_s;
 extern volatile float car_heading_error_deg;
 extern volatile float car_replay_remaining_m;
 extern volatile float car_target_speed_mps;

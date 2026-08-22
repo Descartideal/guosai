@@ -14,6 +14,7 @@
 #define CAR_ERROR_ENCODER              (5)
 #define CAR_ERROR_REPLAY_HEADING       (6)
 #define CAR_ERROR_FLASH                (7)
+#define CAR_ERROR_STEER_ALIGN          (8)
 
 //==================================================== keys ====================================================
 #define CAR_USE_BOARD_KEYS             (1)
@@ -101,6 +102,10 @@
 // Rear encoder calibration: one rear wheel revolution is about 1024 counts.
 #define CAR_LEFT_REAR_COUNT_PER_REV    (1024.0f)
 #define CAR_RIGHT_REAR_COUNT_PER_REV   (1024.0f)
+#define CAR_LEFT_REAR_FORWARD_SCALE    (1.0000f)
+#define CAR_LEFT_REAR_REVERSE_SCALE    (1.0000f)
+#define CAR_RIGHT_REAR_FORWARD_SCALE   (1.0000f)
+#define CAR_RIGHT_REAR_REVERSE_SCALE   (1.0000f)
 
 #define CAR_STEER_ABS_RAW_PERIOD       (4096)
 #define CAR_STEER_ABS_ZERO_SAMPLE_COUNT (8)
@@ -175,6 +180,7 @@
 #define CAR_IMU_BIAS_MIN_VALID_COUNT   (850)
 #define CAR_IMU_RUNTIME_FAIL_CONFIRM   (5)
 #define CAR_GYRO_DEADBAND_DPS          (0.60f)
+#define CAR_GYRO_MOVING_DEADBAND_DPS   (0.08f)
 #define CAR_GYRO_LOWPASS_ALPHA         (0.18f)
 #define CAR_GYRO_SCALE                 (1.00f)
 #define CAR_GYRO_STATIONARY_COUNT      (100)         // 1 s at 10 ms.
@@ -182,6 +188,11 @@
 #define CAR_GYRO_BIAS_TRACK_ALPHA      (0.0030f)
 #define CAR_GYRO_BIAS_TRACK_MAX_ERROR_DPS (0.30f)
 #define CAR_SPEED_LOWPASS_ALPHA        (0.28f)
+#define CAR_YAW_FUSION_GYRO_WEIGHT     (0.90f)
+#define CAR_YAW_FUSION_MIN_SPEED_MPS   (0.025f)
+#define CAR_WHEEL_YAW_RATE_SIGN        (1.0f)
+#define CAR_CONTROL_DT_MIN_S           (0.002f)
+#define CAR_CONTROL_DT_MAX_S           (0.050f)
 
 // Keep old ICM45686 compile path available, even though km13 uses IMU963RA.
 #define CAR_ICM45686_IIC_ADDR          (0x68)

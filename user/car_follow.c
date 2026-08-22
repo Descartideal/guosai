@@ -26,7 +26,7 @@ void car_follow_reset(void)
 }
 
 void car_follow_update(const car_follow_input_struct *input,
-        float measured_speed_mps, car_follow_output_struct *output)
+        float measured_speed_mps, float dt_s, car_follow_output_struct *output)
 {
     float requested_speed;
     float speed_delta;
@@ -34,6 +34,7 @@ void car_follow_update(const car_follow_input_struct *input,
     float pwm;
 
     if((NULL == input) || (NULL == output)) return;
+    if(dt_s <= 0.0f) dt_s = CAR_CONTROL_PERIOD_S;
 
     if(!input->valid || (input->age_ms > CAR_FOLLOW_COMMAND_TIMEOUT_MS))
     {
@@ -90,7 +91,7 @@ void car_follow_update(const car_follow_input_struct *input,
     }
 
     speed_error = follow_speed_target_mps - measured_speed_mps;
-    follow_speed_integral += speed_error * CAR_FOLLOW_SPEED_KI * CAR_CONTROL_PERIOD_S;
+    follow_speed_integral += speed_error * CAR_FOLLOW_SPEED_KI * dt_s;
     follow_speed_integral = follow_limitf(follow_speed_integral,
             -CAR_FOLLOW_SPEED_I_LIMIT, CAR_FOLLOW_SPEED_I_LIMIT);
     pwm = follow_speed_target_mps * CAR_FOLLOW_PWM_PER_MPS

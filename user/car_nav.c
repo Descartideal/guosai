@@ -4,6 +4,7 @@
 #include "car_replay.h"
 #include "car_vision.h"
 #include "zf_device_absolute_encoder.h"
+#include "IfxStm.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -33,6 +34,8 @@ volatile float car_speed_mps = 0.0f;
 volatile float car_delta_s_m = 0.0f;
 volatile float car_gyro_z_dps = 0.0f;
 volatile float car_gyro_z_bias = 0.0f;
+volatile float car_wheel_yaw_rate_dps = 0.0f;
+volatile float car_control_dt_s = CAR_CONTROL_PERIOD_S;
 volatile float car_heading_error_deg = 0.0f;
 volatile float car_replay_remaining_m = 0.0f;
 volatile float car_target_speed_mps = 0.0f;
@@ -89,6 +92,13 @@ static uint8 steer_abs_ready = 0;
 static int16 steer_abs_zero_raw = 0;
 static int16 steer_abs_raw = 0;
 static uint8 ready_center_active = 0U;
+static uint8 return_start_align_active = 0U;
+static uint32 return_start_align_stable_ms = 0U;
+static uint32 return_start_align_total_ms = 0U;
+static Ifx_STM *control_stm = NULL;
+static float control_stm_frequency = 0.0f;
+static uint32 control_last_ticks = 0U;
+static uint8 control_timing_valid = 0U;
 
 typedef enum
 {
@@ -141,11 +151,11 @@ float car_pid_calc(car_pid_struct *pid, float target, float current)
     float output;
 
     pid->error = target - current;
-    pid->integral += pid->error * CAR_CONTROL_PERIOD_S;
+    pid->integral += pid->error * car_control_dt_s;
     pid->integral = car_limitf(pid->integral, -pid->integral_limit, pid->integral_limit);
 
     p = pid->kp * pid->error;
-    d = pid->kd * (pid->error - pid->last_error) / CAR_CONTROL_PERIOD_S;
+    d = pid->kd * (pid->error - pid->last_error) / car_control_dt_s;
     output = p + pid->ki * pid->integral + d;
     pid->last_error = pid->error;
 
@@ -541,7 +551,7 @@ static void car_drive_steer_angle(float target_deg)
     car_target_steer_raw = (int16)target_raw;
     error_raw = target_raw - (float)car_steer_abs_raw;
     measured_rate_raw_cps = (float)car_steer_abs_delta_raw(car_steer_abs_raw,
-            steer_prev_abs_raw) / CAR_CONTROL_PERIOD_S;
+            steer_prev_abs_raw) / car_control_dt_s;
     steer_prev_abs_raw = car_steer_abs_raw;
     steer_raw_rate_cps += (measured_rate_raw_cps - steer_raw_rate_cps)
             * CAR_STEER_RATE_FILTER_ALPHA;
@@ -677,6 +687,7 @@ static void car_sensor_update(void)
     float yaw_rate;
     float raw_yaw_rate;
     float gyro_bias_error;
+    float gyro_deadband;
 
     left_delta = encoder_get_count(CAR_LEFT_REAR_ENCODER);
     right_delta = encoder_get_count(CAR_RIGHT_REAR_ENCODER);
@@ -728,6 +739,10 @@ static void car_sensor_update(void)
             / CAR_RIGHT_REAR_COUNT_PER_REV;
     ds_left = (float)left_delta * left_meter_per_count;
     ds_right = (float)right_delta * right_meter_per_count;
+    ds_left *= (left_delta >= 0) ? CAR_LEFT_REAR_FORWARD_SCALE
+                                : CAR_LEFT_REAR_REVERSE_SCALE;
+    ds_right *= (right_delta >= 0) ? CAR_RIGHT_REAR_FORWARD_SCALE
+                                  : CAR_RIGHT_REAR_REVERSE_SCALE;
 #if CAR_REAR_ENCODER_SOURCE == CAR_REAR_ENCODER_SOURCE_LEFT
     car_delta_s_m = ds_left;
 #elif CAR_REAR_ENCODER_SOURCE == CAR_REAR_ENCODER_SOURCE_RIGHT
@@ -735,8 +750,10 @@ static void car_sensor_update(void)
 #else
     car_delta_s_m = 0.5f * (ds_left + ds_right);
 #endif
-    raw_speed_mps = car_delta_s_m / CAR_CONTROL_PERIOD_S;
+    raw_speed_mps = car_delta_s_m / car_control_dt_s;
     car_speed_mps += (raw_speed_mps - car_speed_mps) * CAR_SPEED_LOWPASS_ALPHA;
+    car_wheel_yaw_rate_dps = ((ds_right - ds_left) / CAR_REAR_TRACK_M)
+            / car_control_dt_s * CAR_RAD_TO_DEG * CAR_WHEEL_YAW_RATE_SIGN;
 
     if(0 == car_imu_update())
     {
@@ -748,7 +765,6 @@ static void car_sensor_update(void)
                 && (car_absf((float)right_delta) <= CAR_GYRO_STATIONARY_ENC_MAX)
                 && (0 == car_rear_pwm_output)
                 && (CAR_STATE_WAIT == car_state)
-                && !car_path_is_ready()
                 && (car_absf(gyro_bias_error)
                     <= CAR_GYRO_BIAS_TRACK_MAX_ERROR_DPS))
         {
@@ -765,10 +781,20 @@ static void car_sensor_update(void)
         }
 
         yaw_rate = gyro_bias_error * CAR_GYRO_SCALE;
-        if(car_absf(yaw_rate) < CAR_GYRO_DEADBAND_DPS) yaw_rate = 0.0f;
+        gyro_deadband = (car_absf(raw_speed_mps) >= CAR_YAW_FUSION_MIN_SPEED_MPS)
+                ? CAR_GYRO_MOVING_DEADBAND_DPS : CAR_GYRO_DEADBAND_DPS;
+        if(car_absf(yaw_rate) < gyro_deadband) yaw_rate = 0.0f;
         gyro_filter_stage1_dps += (yaw_rate - gyro_filter_stage1_dps) * CAR_GYRO_LOWPASS_ALPHA;
         gyro_filter_stage2_dps += (gyro_filter_stage1_dps - gyro_filter_stage2_dps) * CAR_GYRO_LOWPASS_ALPHA;
-        car_gyro_z_dps = gyro_filter_stage2_dps;
+        if(car_absf(raw_speed_mps) >= CAR_YAW_FUSION_MIN_SPEED_MPS)
+        {
+            car_gyro_z_dps = CAR_YAW_FUSION_GYRO_WEIGHT * gyro_filter_stage2_dps
+                    + (1.0f - CAR_YAW_FUSION_GYRO_WEIGHT) * car_wheel_yaw_rate_dps;
+        }
+        else
+        {
+            car_gyro_z_dps = gyro_filter_stage2_dps;
+        }
     }
     else if(imu_runtime_fail_count < 255)
     {
@@ -782,7 +808,7 @@ static void car_sensor_update(void)
         car_all_motor_stop();
     }
 
-    car_yaw_unwrapped_deg += car_gyro_z_dps * CAR_CONTROL_PERIOD_S;
+    car_yaw_unwrapped_deg += car_gyro_z_dps * car_control_dt_s;
     car_yaw_deg = car_wrap_deg(car_yaw_unwrapped_deg);
 }
 
@@ -865,6 +891,7 @@ static void car_start_record(void)
     car_error_code = CAR_ERROR_NONE;
     car_drive_direction = 0;
     ready_center_active = 0U;
+    return_start_align_active = 0U;
     car_enter_state(CAR_STATE_FOLLOW_RECORD);
     car_path_record_begin(car_yaw_unwrapped_deg,
             car_steer_measured_center_deg(), car_elapsed_ms);
@@ -907,23 +934,19 @@ static void car_finish_record(void)
 
 static void car_update_ready_center(void)
 {
-    int32 center_error_raw = (int32)CAR_STEER_ABS_CENTER_RAW
-            - (int32)car_steer_abs_raw;
+    int32 center_error_raw;
 
     car_set_rear_pwm(0);
     car_drive_direction = 0;
+    car_drive_steer_angle(car_path_neutral_steer_deg);
+    center_error_raw = (int32)car_target_steer_raw - (int32)car_steer_abs_raw;
     if((center_error_raw >= -CAR_STEER_READY_CENTER_TOL_RAW)
             && (center_error_raw <= CAR_STEER_READY_CENTER_TOL_RAW))
     {
         ready_center_active = 0U;
-        steer_target_deg_smooth = 0.0f;
-        car_target_steer_deg = 0.0f;
-        car_target_steer_raw = CAR_STEER_ABS_CENTER_RAW;
         car_set_steer_pwm(0);
         return;
     }
-
-    car_drive_steer_angle(0.0f);
 }
 
 static void car_start_return(void)
@@ -950,6 +973,9 @@ static void car_start_return(void)
     return_finish_phase = CAR_RETURN_FINISH_IDLE;
     return_finish_distance_m = 0.0f;
     return_finish_speed_integral = 0.0f;
+    return_start_align_active = 1U;
+    return_start_align_stable_ms = 0U;
+    return_start_align_total_ms = 0U;
     car_error_code = CAR_ERROR_NONE;
     car_enter_state(CAR_STATE_RETURN);
 }
@@ -960,6 +986,7 @@ static void car_finish_run(void)
     return_finish_phase = CAR_RETURN_FINISH_IDLE;
     return_finish_distance_m = 0.0f;
     return_finish_speed_integral = 0.0f;
+    return_start_align_active = 0U;
     car_pid_reset(&steer_pid);
     steer_prev_abs_raw = car_steer_abs_raw;
     steer_raw_rate_cps = 0.0f;
@@ -1486,7 +1513,7 @@ static void car_update_follow_record(void)
             return;
         }
 
-        car_follow_update(&input, car_speed_mps, &output);
+        car_follow_update(&input, car_speed_mps, car_control_dt_s, &output);
         car_drive_direction = output.driving ? 1 : 0;
         car_target_speed_mps = output.target_speed_mps;
         car_ramp_rear_pwm_turn(output.rear_pwm, output.steer_deg);
@@ -1511,29 +1538,32 @@ static void car_update_return(void)
     {
         float speed_error;
         float pwm_abs;
+        float finish_steer;
         int16 rear_pwm;
+        int8 finish_direction = 0;
+
+        if(CAR_RETURN_FINISH_FORWARD == return_finish_phase) finish_direction = 1;
+        else if(CAR_RETURN_FINISH_REVERSE == return_finish_phase) finish_direction = -1;
+        finish_steer = car_replay_finish_steer(car_delta_s_m,
+                car_yaw_unwrapped_deg, car_gyro_z_dps,
+                finish_direction, car_control_dt_s);
 
         if(CAR_RETURN_FINISH_CENTER == return_finish_phase)
         {
-            int32 center_error_raw = (int32)CAR_STEER_ABS_CENTER_RAW
-                    - (int32)car_steer_abs_raw;
+            int32 center_error_raw;
 
             car_set_rear_pwm(0);
             car_drive_direction = 0;
             car_target_speed_mps = 0.0f;
-            if((center_error_raw >= -CAR_STEER_READY_CENTER_TOL_RAW)
-                    && (center_error_raw <= CAR_STEER_READY_CENTER_TOL_RAW))
+            car_drive_steer_angle(finish_steer);
+            center_error_raw = (int32)car_target_steer_raw - (int32)car_steer_abs_raw;
+            if((center_error_raw >= -CAR_REPLAY_ALIGN_TOL_RAW)
+                    && (center_error_raw <= CAR_REPLAY_ALIGN_TOL_RAW))
             {
-                car_target_steer_deg = 0.0f;
-                car_target_steer_raw = CAR_STEER_ABS_CENTER_RAW;
                 car_set_steer_pwm(0);
                 return_finish_phase = CAR_RETURN_FINISH_FORWARD;
                 return_finish_distance_m = 0.0f;
                 return_finish_speed_integral = 0.0f;
-            }
-            else
-            {
-                car_drive_steer_angle(0.0f);
             }
             return;
         }
@@ -1566,7 +1596,7 @@ static void car_update_return(void)
 
         speed_error = CAR_REPLAY_FINISH_SPEED_MPS - car_absf(car_speed_mps);
         return_finish_speed_integral += speed_error * CAR_REPLAY_SPEED_KI
-                * CAR_CONTROL_PERIOD_S;
+                * car_control_dt_s;
         return_finish_speed_integral = car_limitf(return_finish_speed_integral,
                 -CAR_REPLAY_SPEED_I_LIMIT, CAR_REPLAY_SPEED_I_LIMIT);
         pwm_abs = CAR_REPLAY_FINISH_SPEED_MPS * CAR_REPLAY_PWM_PER_MPS
@@ -1583,12 +1613,13 @@ static void car_update_return(void)
         if(CAR_RETURN_FINISH_REVERSE == return_finish_phase) rear_pwm = -rear_pwm;
 
         car_ramp_rear_pwm(rear_pwm);
-        car_drive_steer_angle(0.0f);
+        car_drive_steer_angle(finish_steer);
         return;
     }
 
     status = car_replay_update(car_delta_s_m, car_yaw_unwrapped_deg,
-            car_gyro_z_dps, car_speed_mps, &output);
+            car_gyro_z_dps, car_speed_mps, car_steer_measured_center_deg(),
+            car_control_dt_s, (uint8)(return_start_align_active ? 0U : 1U), &output);
     if(CAR_REPLAY_FINISHED == status)
     {
         car_all_motor_stop();
@@ -1616,6 +1647,40 @@ static void car_update_return(void)
         return;
     }
 
+    if(return_start_align_active)
+    {
+        uint32 step_ms = (uint32)(car_control_dt_s * 1000.0f + 0.5f);
+        int32 steer_error_raw;
+        if(step_ms == 0U) step_ms = 1U;
+        return_start_align_total_ms += step_ms;
+        car_set_rear_pwm(0);
+        car_drive_direction = 0;
+        car_target_speed_mps = 0.0f;
+        car_drive_steer_angle(output.steer_deg);
+        steer_error_raw = (int32)car_target_steer_raw - (int32)car_steer_abs_raw;
+        if((steer_error_raw >= -CAR_REPLAY_ALIGN_TOL_RAW)
+                && (steer_error_raw <= CAR_REPLAY_ALIGN_TOL_RAW))
+        {
+            return_start_align_stable_ms += step_ms;
+            if(return_start_align_stable_ms >= CAR_REPLAY_ALIGN_STABLE_MS)
+            {
+                return_start_align_active = 0U;
+                car_drive_direction = -1;
+            }
+        }
+        else
+        {
+            return_start_align_stable_ms = 0U;
+        }
+        if(return_start_align_total_ms >= CAR_REPLAY_ALIGN_TIMEOUT_MS)
+        {
+            car_error_code = CAR_ERROR_STEER_ALIGN;
+            car_all_motor_stop();
+            car_enter_state(CAR_STATE_ERROR);
+        }
+        return;
+    }
+
     car_heading_error_deg = output.heading_error_deg;
     car_replay_remaining_m = output.remaining_m;
     car_replay_curvature = output.curvature;
@@ -1630,6 +1695,10 @@ void car_nav_init(void)
     car_state = CAR_STATE_SELF_TEST;
     car_error_code = CAR_ERROR_NONE;
     car_elapsed_ms = 0;
+    car_control_dt_s = CAR_CONTROL_PERIOD_S;
+    control_stm = IfxStm_getAddress((IfxStm_Index)IfxCpu_getCoreId());
+    control_stm_frequency = IfxStm_getFrequency(control_stm);
+    control_timing_valid = 0U;
 
     car_hardware_init();
     car_all_motor_stop();
@@ -1675,7 +1744,31 @@ void car_nav_init(void)
 
 void car_nav_control_10ms(void)
 {
-    if(car_elapsed_ms < 0xFFFFFF00u) car_elapsed_ms += CAR_CONTROL_PERIOD_MS;
+    uint32 elapsed_step_ms;
+    if((control_stm != NULL) && (control_stm_frequency > 0.0f))
+    {
+        uint32 now_ticks = IfxStm_getLower(control_stm);
+        if(control_timing_valid != 0U)
+        {
+            uint32 elapsed_ticks = now_ticks - control_last_ticks;
+            car_control_dt_s = (float)elapsed_ticks / control_stm_frequency;
+            car_control_dt_s = car_limitf(car_control_dt_s,
+                    CAR_CONTROL_DT_MIN_S, CAR_CONTROL_DT_MAX_S);
+        }
+        else
+        {
+            car_control_dt_s = CAR_CONTROL_PERIOD_S;
+            control_timing_valid = 1U;
+        }
+        control_last_ticks = now_ticks;
+    }
+    else
+    {
+        car_control_dt_s = CAR_CONTROL_PERIOD_S;
+    }
+    elapsed_step_ms = (uint32)(car_control_dt_s * 1000.0f + 0.5f);
+    if(elapsed_step_ms == 0U) elapsed_step_ms = 1U;
+    if(car_elapsed_ms < (0xFFFFFF00u - elapsed_step_ms)) car_elapsed_ms += elapsed_step_ms;
     car_update_keys();
 #if CAR_REMOTE_ENABLE
     car_remote_apply_pending_commands();

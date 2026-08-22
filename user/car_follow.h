@@ -22,6 +22,6 @@ typedef struct
 
 void car_follow_reset(void);
 void car_follow_update(const car_follow_input_struct *input,
-        float measured_speed_mps, car_follow_output_struct *output);
+        float measured_speed_mps, float dt_s, car_follow_output_struct *output);
 
 #endif

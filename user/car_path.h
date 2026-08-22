@@ -6,6 +6,8 @@
 typedef struct
 {
     float s_m;
+    float x_m;
+    float y_m;
     float yaw_deg;
     float steer_deg;
     uint16 time_10ms;
@@ -13,6 +15,8 @@ typedef struct
 
 typedef struct
 {
+    float x_m;
+    float y_m;
     float yaw_deg;
     float steer_deg;
     float curvature;
@@ -28,6 +32,7 @@ extern volatile float car_record_s_m;
 extern volatile uint32 car_path_duration_ms;
 extern volatile uint8 car_path_full;
 extern volatile uint8 car_path_saved_valid;
+extern volatile float car_path_neutral_steer_deg;
 
 void car_path_clear(void);
 void car_path_record_begin(float yaw_deg, float steer_deg, uint32 now_ms);

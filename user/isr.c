@@ -12,10 +12,9 @@ IFX_INTERRUPT(cc60_pit_ch0_isr, CCU6_0_CH0_INT_VECTAB_NUM, CCU6_0_CH0_ISR_PRIORI
 {
     interrupt_global_enable(0);
     pit_clear_flag(CCU60_CH0);
-    if(car_nav_10ms_pending < 20)
-    {
-        car_nav_10ms_pending++;
-    }
+    // Keep one pending control update only.  Replaying a backlog as multiple
+    // fake 10 ms samples corrupts encoder speed and gyro integration.
+    car_nav_10ms_pending = 1U;
 }
 
 IFX_INTERRUPT(cc60_pit_ch1_isr, CCU6_0_CH1_INT_VECTAB_NUM, CCU6_0_CH1_ISR_PRIORITY)
